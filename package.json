@@ -1,9 +1,0 @@
-{
-  "name": "egg-defense-server",
-  "version": "1.0.0",
-  "private": true,
-  "description": "蛋碎防线 · 好友语音房（零依赖静态托管 + WebSocket 信令）",
-  "main": "server.js",
-  "scripts": { "start": "node server.js" },
-  "engines": { "node": ">=18" }
-}
