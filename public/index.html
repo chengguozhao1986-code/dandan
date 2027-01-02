@@ -301,6 +301,10 @@ body.fs-mode .stage{border-radius:12px;box-shadow:0 10px 26px rgba(0,0,0,.5),ins
   font-size:12px;background:none;border:1px solid rgba(255,255,255,.12);color:#9db096}
 .acct-state{font-size:12.5px;color:#d8e8d2;line-height:1.8;margin:4px 0 10px}
 .acct-state b{color:#ffd76a}
+.acct-cloud{font-size:12px;color:#bcd4b6;line-height:1.7;margin:6px 0 10px;padding:7px 9px;border-radius:8px;background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.08)}
+.acct-cloud b{color:#9fe08a}
+.acct-cloud.warn{color:#ffcf9a;border-color:rgba(255,180,90,.35);background:rgba(255,160,60,.1)}
+.acct-cloud.warn b{color:#ffb45a}
 /* 存档码 */
 .code-label{font-size:11.5px;color:#9fb695;text-align:left;margin:10px 2px 4px}
 .code-ta{width:100%;box-sizing:border-box;height:74px;resize:none;padding:8px 10px;border-radius:10px;
@@ -2259,6 +2263,29 @@ async function cloudPull(){
 }
 
 /* 账号面板 */
+/* 服务器端「备份到哪」的状态：看得见才放心 */
+let SRVCLOUD = null;
+function cloudLineHtml(){
+  if (!window.__EGG_SERVER) return '';
+  if (!SRVCLOUD) return '<div class="acct-cloud" id="acctCloud">☁️ 云端备份：查询中…</div>';
+  if (SRVCLOUD.on){
+    const t = SRVCLOUD.at ? new Date(SRVCLOUD.at).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}) : '等待首次备份';
+    let h = '<div class="acct-cloud" id="acctCloud">☁️ 云端备份：<b>已开启</b> · 仓库 ' + (SRVCLOUD.repo || '') + '<br>上次备份 ' + t + ' · 云端 <b>' + (SRVCLOUD.users || 0) + '</b> 个账号';
+    if (SRVCLOUD.ok === false && SRVCLOUD.err) h += '<br><span style="color:#ff9a9a">上次出错：' + SRVCLOUD.err + '</span>';
+    return h + '</div>';
+  }
+  return '<div class="acct-cloud warn" id="acctCloud">⚠️ 云端备份：<b>未开启</b><br>这台免费主机一重启就会清空全部账号。填 GH_REPO / GH_TOKEN 两个环境变量后，存档会永久存在你的 GitHub 仓库里。</div>';
+}
+async function fetchCloudInfo(){
+  if (!window.__EGG_SERVER) return;
+  try {
+    const r = await fetch('./api/cloud', { cache: 'no-store' });
+    if (r.ok) SRVCLOUD = await r.json();
+  } catch (e) {}
+  const el = document.getElementById('acctCloud');
+  if (el){ el.outerHTML = cloudLineHtml(); }
+}
+
 function acctPaint(){
   const btn = document.getElementById('coverAcct');
   if (btn){
@@ -2284,6 +2311,7 @@ function openAcct(){
   if (!mask) return;
   mask.classList.add('show');
   renderAcct();
+  SRVCLOUD = null; fetchCloudInfo();
   setTimeout(() => {
     const el = ACCT ? null : document.getElementById('acctUser');
     if (el) el.focus();
@@ -2311,14 +2339,14 @@ function renderAcct(choice){
     form.style.display = 'none';
     const st = CLOUD_DIRTY ? '有改动待上传…' : (CLOUD_ERR ? ('上次同步出错：' + CLOUD_ERR) : ('已同步' + (CLOUD_AT ? ' · ' + new Date(CLOUD_AT).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}) : '')));
     const lc = progSummaryLocal();
-    body.innerHTML = '<div class="acct-state">当前账号：<b>' + ACCT.name + '</b><br>本机已通关：冒险 <b>' + lc.adv + '</b> 关 · 娱乐 <b>' + lc.ent + '</b> 关<br><span id="acctSt">' + st + '</span></div>';
+    body.innerHTML = '<div class="acct-state">当前账号：<b>' + ACCT.name + '</b><br>本机已通关：冒险 <b>' + lc.adv + '</b> 关 · 娱乐 <b>' + lc.ent + '</b> 关<br><span id="acctSt">' + st + '</span></div>' + cloudLineHtml();
     row.innerHTML = '<button class="primary" onclick="acctSyncNow()">立即同步</button><button onclick="acctLogout()">退出登录</button>';
     return;
   }
   tt.textContent = '🔑 账号登录';
   sub.textContent = '登录后进度自动存服务器，换手机、换电脑都能接着玩';
   form.style.display = 'block';
-  body.innerHTML = '';
+  body.innerHTML = cloudLineHtml();
   row.innerHTML = '<button class="primary" id="acctBtn1" onclick="acctLogin()">登录</button><button id="acctBtn2" onclick="acctRegister()">注册新号</button>';
 }
 

@@ -28,14 +28,123 @@ try {
 } catch (e) { /* 首次运行没有文件，正常 */ }
 if (!DB.users) DB.users = {};
 
+/* ================= 云端备份：把 GitHub 私有仓库当免费数据库 =================
+   为什么：Render/Glitch 这类免费主机没有持久硬盘，一重启 data/db.json 就没了。
+   GitHub 仓库是永久的，所以每次存档写入后推一份到仓库，冷启动时先拉回来。
+   需要的环境变量（只这三个，都是一个仓库的读写信箱）：
+     GH_REPO   = 用户名/仓库名   例：xiaodan/egg-save
+     GH_TOKEN  = GitHub 令牌（Fine-grained，只给这个仓库 Contents: Read and write）
+     GH_PATH   = 可选，仓库里的文件名，默认 db.json
+     GH_BRANCH = 可选，默认 main
+   没配这三个变量时一切照旧（只用本地文件），不会报错、不影响游戏。
+*/
+const GH_API    = (process.env.GH_API || 'https://api.github.com').replace(/\/+$/, '');
+const GH_REPO   = (process.env.GH_REPO || '').trim();
+const GH_TOKEN  = (process.env.GH_TOKEN || '').trim();
+const GH_FILE_N = (process.env.GH_PATH || 'db.json').trim();
+const GH_BRANCH = (process.env.GH_BRANCH || 'main').trim();
+const CLOUD_ON  = !!(GH_TOKEN && GH_REPO.indexOf('/') > 0);
+const GH_FILE_U = '/repos/' + GH_REPO + '/contents/' + encodeURIComponent(GH_FILE_N);
+
+const cloud = { on: CLOUD_ON, repo: GH_REPO, ok: null, at: 0, err: '', sha: null, users: 0, pushes: 0 };
+if (CLOUD_ON) console.log('[cloud] 云端备份已启用 → ' + GH_REPO + ':' + GH_FILE_N + ' (' + GH_BRANCH + ')');
+
+async function ghReq(method, url, body) {
+  return fetch(GH_API + url, {
+    method: method,
+    headers: Object.assign({
+      'authorization': 'Bearer ' + GH_TOKEN,
+      'accept': 'application/vnd.github+json',
+      'x-github-api-version': '2022-11-28',
+      'user-agent': 'egg-defense-save'
+    }, body ? { 'content-type': 'application/json' } : {}),
+    body: body ? JSON.stringify(body) : undefined
+  });
+}
+
+/* 冷启动：云端存档是权威版本，拉回来覆盖本地 */
+async function cloudPull() {
+  if (!CLOUD_ON) return false;
+  try {
+    const r = await ghReq('GET', GH_FILE_U + '?ref=' + encodeURIComponent(GH_BRANCH));
+    if (r.status === 404) {                       /* 云端还没有文件：把本地推上去当第一份 */
+      console.log('[cloud] 仓库里还没有存档，先把本地推上去');
+      await cloudPush();
+      return false;
+    }
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const j = await r.json();
+    cloud.sha = j.sha || null;
+    const o = JSON.parse(Buffer.from(j.content || '', 'base64').toString('utf8'));
+    if (o && o.users) {
+      const n = Object.keys(o.users).length;
+      DB = o; if (!DB.users) DB.users = {};
+      dirty = true; flush(true);                  /* 立刻落到本地，冷启动期间也能用 */
+      cloud.ok = true; cloud.at = Date.now(); cloud.err = ''; cloud.users = n;
+      console.log('[cloud] 已从 GitHub 恢复存档：' + n + ' 个账号');
+      return true;
+    }
+    throw new Error('云端文件格式不对');
+  } catch (e) {
+    cloud.ok = false; cloud.err = String(e.message || e);
+    console.error('[cloud] 拉取失败：' + cloud.err + '（继续用本地文件）');
+    return false;
+  }
+}
+
+let pushTimer = null, pushing = false, pushAgain = false;
+function schedulePush() {
+  if (!CLOUD_ON || pushTimer) return;
+  pushTimer = setTimeout(function () { pushTimer = null; cloudPush(); }, 3000);
+}
+
+async function cloudPush() {
+  if (!CLOUD_ON) return;
+  if (pushing) { pushAgain = true; return; }
+  pushing = true;
+  try {
+    const body = function (sha) {
+      const b = {
+        message: '存档同步 ' + new Date().toISOString() + ' · ' + Object.keys(DB.users).length + ' 个账号',
+        content: Buffer.from(JSON.stringify(DB)).toString('base64'),
+        branch: GH_BRANCH
+      };
+      if (sha) b.sha = sha;
+      return b;
+    };
+    let r = await ghReq('PUT', GH_FILE_U, body(cloud.sha));
+    if (r.status === 409 || r.status === 422) {   /* sha 过期（别处改过）→ 重取一次再推 */
+      const g = await ghReq('GET', GH_FILE_U + '?ref=' + encodeURIComponent(GH_BRANCH));
+      cloud.sha = g.ok ? ((await g.json()).sha || null) : null;
+      r = await ghReq('PUT', GH_FILE_U, body(cloud.sha));
+    }
+    if (!r.ok) throw new Error('HTTP ' + r.status + ' ' + (await r.text()).slice(0, 160));
+    const j = await r.json();
+    cloud.sha = (j.content && j.content.sha) || cloud.sha;
+    cloud.ok = true; cloud.at = Date.now(); cloud.err = ''; cloud.users = Object.keys(DB.users).length; cloud.pushes++;
+    console.log('[cloud] 已备份到 GitHub（' + cloud.users + ' 个账号）');
+  } catch (e) {
+    cloud.ok = false; cloud.err = String(e.message || e);
+    console.error('[cloud] 备份失败：' + cloud.err);
+  } finally {
+    pushing = false;
+    if (pushAgain) { pushAgain = false; schedulePush(); }
+  }
+}
+/* 兜底：每 5 分钟检查一次，有改动就补推（防手滑断网漏推） */
+const _cloudWatch = setInterval(function () { if (CLOUD_ON && dirty) cloudPush(); }, 5 * 60 * 1000);
+if (_cloudWatch.unref) _cloudWatch.unref();
+setTimeout(function () { cloudPull(); }, 300);
+
 let dirty = false;
-function flush() {
-  if (!dirty) return;
+function flush(force) {
+  if (!dirty && !force) return;
   try {
     const tmp = DBF + '.tmp';
     fs.writeFileSync(tmp, JSON.stringify(DB));
     fs.renameSync(tmp, DBF);
     dirty = false;
+    if (CLOUD_ON) schedulePush();          /* 落盘后同步一份到 GitHub */
   } catch (e) { console.error('[db] 写入失败', e.message); }
 }
 /* 每 2 秒落盘一次，避免高频写 */
@@ -273,6 +382,11 @@ function handle(req, res, p) {
     });
   }
 
+  /* 云端备份状态：前端「登录」面板里显示一行，能看见到底存没存上 */
+  if (p === '/api/cloud' && method === 'GET') {
+    return json(res, 200, Object.assign({ ok: true }, cloudInfo()));
+  }
+
   if (p === '/api/logout' && method === 'POST') {
     const k = userByToken(req);
     if (k) {
@@ -286,4 +400,8 @@ function handle(req, res, p) {
   return json(res, 404, { ok: false, err: 'no such api' });
 }
 
-module.exports = { handle: handle };
+function cloudInfo() {
+  return { on: cloud.on, repo: cloud.repo, ok: cloud.ok, at: cloud.at, err: cloud.err,
+           users: cloud.users, pushes: cloud.pushes, file: GH_FILE_N, branch: GH_BRANCH };
+}
+module.exports = { handle: handle, cloudInfo: cloudInfo, cloudPull: cloudPull, cloudPush: cloudPush };
