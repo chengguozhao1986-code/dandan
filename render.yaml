@@ -1,0 +1,12 @@
+# Render Blueprint：连上仓库后自动建一个免费 Web 服务
+services:
+  - type: web
+    name: egg-defense
+    runtime: node
+    plan: free
+    buildCommand: "echo no-build"
+    startCommand: "node server.js"
+    envVars:
+      - key: PORT
+        value: 10000
+    autoDeploy: true
